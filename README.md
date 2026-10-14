@@ -23,7 +23,7 @@ Requires OpenDeck 2.5.0 or newer
 | 4 knobs: press | dial down + up (the device reports no release) |
 | Touch strip zones (176×112, one per knob) | dial image (shown in the knob circle in OpenDeck, like the Stream Deck+) |
 | Touch strip tap | `touchTap` on the knob below (Stream Deck+ coordinates) |
-| Touch strip swipes | ignored (no OpenDeck event yet) |
+| Touch strip swipes | two virtual touchpoints (1 = swipe left, 2 = swipe right): bind any action, e.g. "Switch Profile" to get pages |
 
 Protocol notes from the reverse engineering are in `PROTOCOLLO.md` of the parent project.
 

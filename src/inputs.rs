@@ -21,6 +21,14 @@ pub fn take_pending_taps() -> Vec<u8> {
     std::mem::take(&mut *PENDING_TAPS.lock().unwrap())
 }
 
+/// Touch strip swipes waiting to be sent as presses of the virtual touchpoints
+/// (0 = left, 1 = right), queued for the same reason as taps
+static PENDING_SWIPES: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+
+pub fn take_pending_swipes() -> Vec<u8> {
+    std::mem::take(&mut *PENDING_SWIPES.lock().unwrap())
+}
+
 pub fn process_input(input: u8, state: u8) -> Result<DeviceInput, MirajazzError> {
     log::info!("Processing input: {:#04x}, {}", input, state);
 
@@ -29,14 +37,8 @@ pub fn process_input(input: u8, state: u8) -> Result<DeviceInput, MirajazzError>
         0xA0 | 0xA1 | 0x50 | 0x51 | 0x90 | 0x91 | 0x70 | 0x71 => read_encoder_value(input),
         0x37 | 0x35 | 0x33 | 0x36 => read_encoder_press(input),
         0x40..=0x43 => read_strip_tap(input),
-        0x38 | 0x39 => {
-            // OpenDeck has no swipe event yet
-            log::info!(
-                "Touch strip swipe {} ignored",
-                if input == 0x38 { "right" } else { "left" }
-            );
-            Ok(DeviceInput::NoData)
-        }
+        0x39 => read_strip_swipe(0), // left
+        0x38 => read_strip_swipe(1), // right
         _ => Err(MirajazzError::BadData),
     }
 }
@@ -89,6 +91,11 @@ fn read_encoder_press(input: u8) -> Result<DeviceInput, MirajazzError> {
 /// A tap on a strip zone is forwarded to the knob below it as a touch tap
 fn read_strip_tap(input: u8) -> Result<DeviceInput, MirajazzError> {
     PENDING_TAPS.lock().unwrap().push(input - 0x40);
+    Ok(DeviceInput::NoData)
+}
+
+fn read_strip_swipe(touchpoint: u8) -> Result<DeviceInput, MirajazzError> {
+    PENDING_SWIPES.lock().unwrap().push(touchpoint);
     Ok(DeviceInput::NoData)
 }
 

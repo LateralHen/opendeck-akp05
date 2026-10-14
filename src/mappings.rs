@@ -11,6 +11,11 @@ pub const COL_COUNT: usize = 5;
 pub const KEY_COUNT: usize = 10;
 pub const ENCODER_COUNT: usize = 4;
 
+/// Virtual touchpoints for the touch strip swipes: 0 = swipe left, 1 = swipe right.
+/// OpenDeck shows them as two extra slots (Keypad positions KEY_COUNT..), so any action
+/// can be bound to a swipe, e.g. the built-in "Switch Profile" to emulate pages
+pub const TOUCHPOINT_COUNT: usize = 2;
+
 #[derive(Debug, Clone)]
 pub enum Kind {
     Akp05,

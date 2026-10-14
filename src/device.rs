@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     DEVICES, TOKENS,
     mappings::{
-        COL_COUNT, CandidateDevice, ENCODER_COUNT, KEY_COUNT, Kind, ROW_COUNT, encoder_image_index,
-        key_image_index,
+        COL_COUNT, CandidateDevice, ENCODER_COUNT, KEY_COUNT, Kind, ROW_COUNT, TOUCHPOINT_COUNT,
+        encoder_image_index, key_image_index,
     },
 };
 
@@ -46,15 +46,20 @@ pub async fn device_task(candidate: CandidateDevice, token: CancellationToken) {
 
     log::info!("Registering device {}", candidate.id);
     if let Some(outbound) = OUTBOUND_EVENT_MANAGER.lock().await.as_mut() {
+        // Sent by hand: openaction's register_device has no `touchpoints` field
         outbound
-            .register_device(
-                candidate.id.clone(),
-                candidate.kind.human_name(),
-                ROW_COUNT as u8,
-                COL_COUNT as u8,
-                ENCODER_COUNT as u8,
-                0,
-            )
+            .send_event(serde_json::json!({
+                "event": "registerDevice",
+                "payload": {
+                    "id": candidate.id,
+                    "name": candidate.kind.human_name(),
+                    "rows": ROW_COUNT,
+                    "columns": COL_COUNT,
+                    "encoders": ENCODER_COUNT,
+                    "touchpoints": TOUCHPOINT_COUNT,
+                    "type": 0,
+                }
+            }))
             .await
             .unwrap();
     }
@@ -180,6 +185,26 @@ async fn device_events_task(candidate: &CandidateDevice) -> Result<(), MirajazzE
             }
         }
 
+        for touchpoint in crate::inputs::take_pending_swipes() {
+            log::info!(
+                "Touch strip swipe {}",
+                if touchpoint == 0 { "left" } else { "right" }
+            );
+
+            // Swipes have no duration: press and release the virtual touchpoint at once
+            let position = (KEY_COUNT + touchpoint as usize) as u8;
+            if let Some(outbound) = OUTBOUND_EVENT_MANAGER.lock().await.as_mut() {
+                outbound
+                    .key_down(candidate.id.clone(), position)
+                    .await
+                    .unwrap();
+                outbound
+                    .key_up(candidate.id.clone(), position)
+                    .await
+                    .unwrap();
+            }
+        }
+
         for update in updates {
             log::info!("New update: {:#?}", update);
 
@@ -262,6 +287,12 @@ pub async fn device_keep_alive_task(candidate: &CandidateDevice) -> Result<(), M
 pub async fn handle_set_image(device: &Device, evt: SetImageEvent) -> Result<(), MirajazzError> {
     let kind = Kind::from_vid_pid(device.vid, device.pid).unwrap();
     let is_encoder = evt.controller.as_deref() == Some("Encoder");
+
+    // Keypad positions past the keys are the virtual swipe touchpoints: no screen to draw on
+    if !is_encoder && evt.position.is_some_and(|p| p as usize >= KEY_COUNT) {
+        log::debug!("Ignoring image for swipe touchpoint {:?}", evt.position);
+        return Ok(());
+    }
 
     let target = |position: u8| {
         if is_encoder {
