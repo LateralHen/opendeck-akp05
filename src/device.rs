@@ -1,14 +1,17 @@
 use std::time::Duration;
 
 use data_url::DataUrl;
-use image::load_from_memory_with_format;
+use image::{DynamicImage, imageops, imageops::FilterType, load_from_memory_with_format};
 use mirajazz::{device::Device, error::MirajazzError, state::DeviceStateUpdate};
 use openaction::{OUTBOUND_EVENT_MANAGER, SetImageEvent};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
     DEVICES, TOKENS,
-    mappings::{COL_COUNT, CandidateDevice, ENCODER_COUNT, KEY_COUNT, Kind, ROW_COUNT},
+    mappings::{
+        COL_COUNT, CandidateDevice, ENCODER_COUNT, KEY_COUNT, Kind, ROW_COUNT, encoder_image_index,
+        key_image_index,
+    },
 };
 
 /// Initializes a device and listens for events
@@ -127,7 +130,8 @@ pub async fn connect(candidate: &CandidateDevice) -> Result<Device, MirajazzErro
     .await;
 
     match result {
-        Ok(device) => Ok(device),
+        // The AKP05 reports knob presses but never knob releases
+        Ok(device) => Ok(device.with_supports_both_encoder_states(false)),
         Err(e) => {
             log::error!("Error while connecting to device: {e}");
 
@@ -165,6 +169,17 @@ async fn device_events_task(candidate: &CandidateDevice) -> Result<(), MirajazzE
             }
         };
 
+        for zone in crate::inputs::take_pending_taps() {
+            log::info!("Touch strip tap on zone {}", zone);
+
+            if let Some(outbound) = OUTBOUND_EVENT_MANAGER.lock().await.as_mut() {
+                outbound
+                    .send_event(touchscreen_press(&candidate.id, zone))
+                    .await
+                    .unwrap();
+            }
+        }
+
         for update in updates {
             log::info!("New update: {:#?}", update);
 
@@ -194,6 +209,36 @@ async fn device_events_task(candidate: &CandidateDevice) -> Result<(), MirajazzE
     Ok(())
 }
 
+/// Scales the image to fit inside `size` keeping its aspect ratio, centered on a black background
+fn fit_into(image: DynamicImage, (w, h): (usize, usize)) -> DynamicImage {
+    let (w, h) = (w as u32, h as u32);
+    let scaled = image.resize(w, h, FilterType::Lanczos3);
+
+    let mut canvas = DynamicImage::new_rgb8(w, h);
+    let x = (w - scaled.width()) / 2;
+    let y = (h - scaled.height()) / 2;
+    imageops::overlay(&mut canvas, &scaled, x as i64, y as i64);
+
+    canvas
+}
+
+/// `touchscreenPress` event, delivered by OpenDeck to the knob's action as `touchTap`.
+///
+/// Not wrapped by the openaction crate yet. Coordinates mimic the Stream Deck+ strip
+/// (200×100 per knob), which is what existing plugins expect.
+fn touchscreen_press(device: &str, zone: u8) -> serde_json::Value {
+    serde_json::json!({
+        "event": "touchscreenPress",
+        "payload": {
+            "device": device,
+            "position": zone,
+            "x": zone as u16 * 200 + 100,
+            "y": 50,
+            "hold": false,
+        }
+    })
+}
+
 pub async fn device_keep_alive_task(candidate: &CandidateDevice) -> Result<(), MirajazzError> {
     log::info!("Starting keep alive task for {}", candidate.id);
 
@@ -212,37 +257,59 @@ pub async fn device_keep_alive_task(candidate: &CandidateDevice) -> Result<(), M
 }
 
 /// Handles different combinations of "set image" event, including clearing the specific buttons and whole device
+///
+/// Key images go to the LCD keys, knob ("Encoder") images go to the touch strip zone above the knob
 pub async fn handle_set_image(device: &Device, evt: SetImageEvent) -> Result<(), MirajazzError> {
+    let kind = Kind::from_vid_pid(device.vid, device.pid).unwrap();
+    let is_encoder = evt.controller.as_deref() == Some("Encoder");
+
+    let target = |position: u8| {
+        if is_encoder {
+            (encoder_image_index(position), kind.encoder_image_format())
+        } else {
+            (key_image_index(position), kind.key_image_format())
+        }
+    };
+
     match (evt.position, evt.image) {
         (Some(position), Some(image)) => {
-            log::info!("Setting image for button {}", position);
+            log::info!(
+                "Setting image for {} {}",
+                if is_encoder { "encoder" } else { "button" },
+                position
+            );
 
             // OpenDeck sends image as a data url, so parse it using a library
             let url = DataUrl::process(image.as_str()).unwrap(); // Isn't expected to fail, so unwrap it is
             let (body, _fragment) = url.decode_to_vec().unwrap(); // Same here
 
-            // Allow only image/jpeg mime for now
-            if url.mime_type().subtype != "jpeg" {
-                log::error!("Incorrect mime type: {}", url.mime_type());
+            let format = match url.mime_type().subtype.as_str() {
+                "jpeg" => image::ImageFormat::Jpeg,
+                "png" => image::ImageFormat::Png,
+                _ => {
+                    log::error!("Incorrect mime type: {}", url.mime_type());
 
-                return Ok(()); // Not a fatal error, enough to just log it
-            }
+                    return Ok(()); // Not a fatal error, enough to just log it
+                }
+            };
 
-            let image = load_from_memory_with_format(body.as_slice(), image::ImageFormat::Jpeg)?;
+            let image = load_from_memory_with_format(body.as_slice(), format)?;
 
-            device
-                .set_button_image(
-                    position,
-                    Kind::from_vid_pid(device.vid, device.pid)
-                        .unwrap()
-                        .image_format(),
-                    image,
-                )
-                .await?;
+            let (index, image_format) = target(position);
+
+            // OpenDeck renders knob images as squares: letterbox them into the wide strip zone
+            // instead of letting mirajazz stretch them
+            let image = if is_encoder {
+                fit_into(image, image_format.size)
+            } else {
+                image
+            };
+
+            device.set_button_image(index, image_format, image).await?;
             device.flush().await?;
         }
         (Some(position), None) => {
-            device.clear_button_image(position).await?;
+            device.clear_button_image(target(position).0).await?;
             device.flush().await?;
         }
         (None, None) => {

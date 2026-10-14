@@ -46,13 +46,13 @@ impl openaction::GlobalEventHandler for GlobalEventHandler {
         event: SetImageEvent,
         _outbound: &mut OutboundEventManager,
     ) -> EventHandlerResult {
-        log::debug!("Asked to set image: {:#?}", event);
-
-        // Skip knobs images
-        if event.controller == Some("Encoder".to_string()) {
-            log::debug!("Looks like a knob, no need to set image");
-            return Ok(());
-        }
+        log::debug!(
+            "Asked to set image: device {}, controller {:?}, position {:?}, has image: {}",
+            event.device,
+            event.controller,
+            event.position,
+            event.image.is_some()
+        );
 
         let id = event.device.clone();
 
@@ -146,13 +146,23 @@ async fn sigterm() -> Result<(), Box<dyn std::error::Error>> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    simplelog::TermLogger::init(
+    // Besides stdout, also log to <temp dir>/opendeck-akp05.log: OpenDeck doesn't always keep plugin output
+    let mut loggers: Vec<Box<dyn simplelog::SharedLogger>> = vec![simplelog::TermLogger::new(
         simplelog::LevelFilter::Info,
         simplelog::Config::default(),
         simplelog::TerminalMode::Stdout,
         simplelog::ColorChoice::Never,
-    )
-    .unwrap();
+    )];
+
+    if let Ok(file) = std::fs::File::create(std::env::temp_dir().join("opendeck-akp05.log")) {
+        loggers.push(simplelog::WriteLogger::new(
+            simplelog::LevelFilter::Debug,
+            simplelog::Config::default(),
+            file,
+        ));
+    }
+
+    simplelog::CombinedLogger::init(loggers).unwrap();
 
     tokio::select! {
         _ = connect() => {},
