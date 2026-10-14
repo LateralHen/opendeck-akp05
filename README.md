@@ -56,9 +56,19 @@ Produces `build\com.lateralhen.plugins.opendeck-akp05.sdPlugin` and a `.zip` to 
 
 ### Linux
 
+Prerequisites on Fedora:
+
 ```sh
-cargo build --release
+sudo dnf install rust cargo gcc zip
 ```
+
+Build, package and install the udev rules:
+
+```sh
+./package.sh --udev
+```
+
+Produces `build/opendeck-akp05.plugin.zip` to install in OpenDeck (Plugins -> Install from file).
 
 Or, for a full multi-platform release package, the upstream [just](https://just.systems) recipe:
 
