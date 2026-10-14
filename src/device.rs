@@ -309,7 +309,19 @@ pub async fn handle_set_image(device: &Device, evt: SetImageEvent) -> Result<(),
             device.flush().await?;
         }
         (Some(position), None) => {
-            device.clear_button_image(target(position).0).await?;
+            // CLE alone leaves a halo of the previous image on the AKP05 (it isn't committed
+            // without a following STP), so overwrite the screen with a black image instead
+            let (index, image_format) = target(position);
+            let (w, h) = image_format.size;
+            let black = DynamicImage::new_rgb8(w as u32, h as u32);
+
+            log::info!(
+                "Clearing image for {} {}",
+                if is_encoder { "encoder" } else { "button" },
+                position
+            );
+
+            device.set_button_image(index, image_format, black).await?;
             device.flush().await?;
         }
         (None, None) => {
