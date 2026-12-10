@@ -327,10 +327,25 @@ pub async fn handle_set_image(device: &Device, evt: SetImageEvent) -> Result<(),
             let image = load_from_memory_with_format(body.as_slice(), format)?;
 
             let (index, image_format) = target(position);
+            log::info!(
+                "Received {}x{} image for {} {}, target {:?}",
+                image.width(),
+                image.height(),
+                if is_encoder { "encoder" } else { "button" },
+                position,
+                image_format.size
+            );
 
             // OpenDeck renders knob images as squares: letterbox them into the wide strip zone
             // instead of letting mirajazz stretch them
             let image = if is_encoder {
+                // OpenDeck draws the actual 72x72 knob icon in the middle of a 200x100 canvas
+                // (Stream Deck+ layout), black around it: crop that out so it can fill the zone
+                let image = if (image.width(), image.height()) == (200, 100) {
+                    image.crop_imm(64, 14, 72, 72)
+                } else {
+                    image
+                };
                 fit_into(image, image_format.size)
             } else {
                 image

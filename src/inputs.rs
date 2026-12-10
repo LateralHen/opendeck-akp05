@@ -61,7 +61,8 @@ fn read_button_press(input: u8, state: u8) -> Result<DeviceInput, MirajazzError>
 fn read_encoder_value(input: u8) -> Result<DeviceInput, MirajazzError> {
     let mut encoder_values = vec![0i8; ENCODER_COUNT];
 
-    // Low nibble: 0 = counter-clockwise, 1 = clockwise
+    // Low nibble: 1 = clockwise, 0 = counter-clockwise on paper, but the real device turns out
+    // to be wired the other way around: swap them so clockwise increases values
     let encoder: usize = match input & 0xF0 {
         0xA0 => 0,
         0x50 => 1,
@@ -70,7 +71,7 @@ fn read_encoder_value(input: u8) -> Result<DeviceInput, MirajazzError> {
         _ => return Err(MirajazzError::BadData),
     };
 
-    encoder_values[encoder] = if input & 0x01 == 1 { 1 } else { -1 };
+    encoder_values[encoder] = if input & 0x01 == 1 { -1 } else { 1 };
     Ok(DeviceInput::EncoderTwist(encoder_values))
 }
 
